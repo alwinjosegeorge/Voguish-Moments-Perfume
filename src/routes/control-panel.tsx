@@ -11,6 +11,7 @@ import {
   getProductsDb,
   createOrUpdateProductDb,
   deleteProductDb,
+  updateProductStockDb,
   getOrdersDb,
   updateOrderStatusDb,
   deleteOrderDb,
@@ -22,7 +23,7 @@ export const Route = createFileRoute("/control-panel")({
 });
 
 type FragranceMode = "OUD_BASE" | "FLORAL_BASE" | "FRUITY_BASE" | "FRESH_BASE" | "SPICY_BASE";
-type TabName = "orders" | "products" | "leaderboard";
+type TabName = "orders" | "products" | "stock" | "leaderboard";
 
 function getStandardPriceForSize(basePrice: number, size: string): number {
   if (size === "10 ml") return Math.round(basePrice * 0.3);
@@ -91,6 +92,12 @@ ${order.deliveryAddress.district}, ${order.deliveryAddress.state} - ${order.deli
   // Leaderboard states
   const [leaderboardSearch, setLeaderboardSearch] = useState("");
   const [leaderboardSort, setLeaderboardSort] = useState<"orders" | "units" | "revenue">("orders");
+
+  // Stock management states
+  const [stockSearch, setStockSearch] = useState("");
+  const [stockFilter, setStockFilter] = useState<"all" | "out" | "in">("all");
+  const [savingStockSlug, setSavingStockSlug] = useState<string | null>(null);
+  const [stockNotice, setStockNotice] = useState<string | null>(null);
 
   // Media handlers
   const handleMainImgChange = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -559,6 +566,73 @@ Thank you for choosing Voguish Moments. We truly appreciate your support and hop
     return list;
   }, [perfumeStats, leaderboardSearch, leaderboardSort]);
 
+  const getProductSizes = (p: any): string[] => {
+    return p.pricing && Object.keys(p.pricing).length > 0
+      ? Object.keys(p.pricing)
+      : ["10 ml", "15 ml", "50 ml", "100 ml"];
+  };
+
+  const outOfStockProductCount = useMemo(() => {
+    return products.filter((p) => Array.isArray(p.outOfStock) && p.outOfStock.length > 0).length;
+  }, [products]);
+
+  const filteredStockProducts = useMemo(() => {
+    return products.filter((p) => {
+      const q = stockSearch.toLowerCase().trim();
+      if (
+        q &&
+        !p.name?.toLowerCase().includes(q) &&
+        !p.category?.toLowerCase().includes(q) &&
+        !p.base?.toLowerCase().includes(q)
+      ) {
+        return false;
+      }
+      const hasOut = Array.isArray(p.outOfStock) && p.outOfStock.length > 0;
+      if (stockFilter === "out") return hasOut;
+      if (stockFilter === "in") return !hasOut;
+      return true;
+    });
+  }, [products, stockSearch, stockFilter]);
+
+  const handleSetProductStock = async (product: any, nextOutOfStock: string[]) => {
+    const prevOutOfStock = Array.isArray(product.outOfStock) ? product.outOfStock : [];
+    setSavingStockSlug(product.slug);
+
+    setProducts((prev) =>
+      prev.map((p) => (p.slug === product.slug ? { ...p, outOfStock: nextOutOfStock } : p))
+    );
+
+    try {
+      await updateProductStockDb({
+        data: { slug: product.slug, outOfStock: nextOutOfStock },
+      });
+      invalidateCache();
+      setStockNotice(`${product.name} stock updated`);
+      setTimeout(() => setStockNotice(null), 2500);
+    } catch (err) {
+      console.error("Failed to update product stock:", err);
+      setProducts((prev) =>
+        prev.map((p) => (p.slug === product.slug ? { ...p, outOfStock: prevOutOfStock } : p))
+      );
+      alert("Failed to update stock in database. Please try again.");
+    } finally {
+      setSavingStockSlug(null);
+    }
+  };
+
+  const toggleSizeStock = (product: any, size: string) => {
+    const current: string[] = Array.isArray(product.outOfStock) ? product.outOfStock : [];
+    const next = current.includes(size)
+      ? current.filter((s) => s !== size)
+      : [...current, size];
+    handleSetProductStock(product, next);
+  };
+
+  const setAllSizesStock = (product: any, markOut: boolean) => {
+    const next = markOut ? getProductSizes(product) : [];
+    handleSetProductStock(product, next);
+  };
+
   // Lock screen view
   if (!isAuthenticated) {
     return (
@@ -657,6 +731,23 @@ Thank you for choosing Voguish Moments. We truly appreciate your support and hop
               >
                 <Package className="w-3.5 h-3.5 md:w-4 md:h-4" />
                 <span>Products</span>
+              </button>
+
+              <button
+                onClick={() => setActiveTab("stock")}
+                className={`flex items-center gap-2 md:gap-3 px-3 md:px-4 py-2 md:py-3 rounded-xl text-[10px] md:text-xs font-semibold uppercase tracking-wider transition-all cursor-pointer shrink-0 ${
+                  activeTab === "stock"
+                    ? "bg-[#1c1917] text-white shadow-md shadow-stone-900/10"
+                    : "text-muted-foreground hover:bg-[#FAF9F5] hover:text-foreground bg-white/50 border border-border/40 md:border-none"
+                }`}
+              >
+                <Layers className="w-3.5 h-3.5 md:w-4 md:h-4" />
+                <span>Stock</span>
+                {outOfStockProductCount > 0 && (
+                  <span className="bg-red-600 text-white text-[8px] md:text-[9px] px-1.5 py-0.5 rounded-full ml-1">
+                    {outOfStockProductCount}
+                  </span>
+                )}
               </button>
 
               <button
@@ -1683,6 +1774,226 @@ Thank you for choosing Voguish Moments. We truly appreciate your support and hop
                             </span>
                           </div>
                         )}
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* TAB: STOCK MANAGEMENT */}
+          {activeTab === "stock" && (
+            <div className="space-y-6 animate-fade-up">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                <div>
+                  <h2 className="font-display text-3xl text-foreground">Stock Control</h2>
+                  <p className="text-xs text-muted-foreground mt-0.5">
+                    Toggle out-of-stock status for each perfume size (15 ml, 50 ml, 10 ml, etc.) live.
+                  </p>
+                </div>
+
+                {stockNotice && (
+                  <div className="bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-semibold px-4 py-2 rounded-xl flex items-center gap-2 self-start sm:self-auto">
+                    <Check className="w-4 h-4 text-emerald-600" />
+                    <span>{stockNotice}</span>
+                  </div>
+                )}
+              </div>
+
+              {/* Summary Cards */}
+              <div className="grid grid-cols-3 gap-3 md:gap-4">
+                <div className="bg-white border border-[#EAE8E2] rounded-2xl p-4 shadow-sm">
+                  <div className="text-[9px] tracking-wider text-muted-foreground font-bold uppercase">Total Perfumes</div>
+                  <div className="text-2xl md:text-3xl font-display mt-1.5">{products.length}</div>
+                </div>
+                <div className="bg-white border border-[#EAE8E2] rounded-2xl p-4 shadow-sm">
+                  <div className="text-[9px] tracking-wider text-emerald-600 font-bold uppercase">All In Stock</div>
+                  <div className="text-2xl md:text-3xl font-display text-emerald-600 mt-1.5">
+                    {products.length - outOfStockProductCount}
+                  </div>
+                </div>
+                <div className="bg-white border border-[#EAE8E2] rounded-2xl p-4 shadow-sm">
+                  <div className="text-[9px] tracking-wider text-red-600 font-bold uppercase">Has Stock Out</div>
+                  <div className="text-2xl md:text-3xl font-display text-red-600 mt-1.5">
+                    {outOfStockProductCount}
+                  </div>
+                </div>
+              </div>
+
+              {/* Search & Filter */}
+              <div className="flex flex-col md:flex-row gap-3">
+                <div className="flex-1 flex items-center bg-white border border-[#EAE8E2] rounded-2xl px-4 py-3 shadow-xs">
+                  <Search className="w-4 h-4 text-muted-foreground mr-3" />
+                  <input
+                    type="text"
+                    placeholder="Search perfume (e.g. Divorce, Mood Swings, Lionel)..."
+                    value={stockSearch}
+                    onChange={(e) => setStockSearch(e.target.value)}
+                    className="w-full bg-transparent text-xs text-foreground outline-none placeholder:text-muted-foreground"
+                  />
+                  {stockSearch && (
+                    <button
+                      onClick={() => setStockSearch("")}
+                      className="text-[10px] text-muted-foreground hover:text-foreground uppercase font-bold cursor-pointer"
+                    >
+                      Clear
+                    </button>
+                  )}
+                </div>
+
+                <div className="bg-white border border-[#EAE8E2] rounded-2xl p-1 flex items-center gap-1 shadow-xs self-start">
+                  <button
+                    onClick={() => setStockFilter("all")}
+                    className={`px-3.5 py-2 rounded-xl text-[10px] font-bold uppercase tracking-wider transition-all cursor-pointer ${
+                      stockFilter === "all"
+                        ? "bg-[#1c1917] text-white"
+                        : "text-muted-foreground hover:text-foreground"
+                    }`}
+                  >
+                    All
+                  </button>
+                  <button
+                    onClick={() => setStockFilter("out")}
+                    className={`px-3.5 py-2 rounded-xl text-[10px] font-bold uppercase tracking-wider transition-all cursor-pointer ${
+                      stockFilter === "out"
+                        ? "bg-red-600 text-white"
+                        : "text-muted-foreground hover:text-foreground"
+                    }`}
+                  >
+                    Stock Out ({outOfStockProductCount})
+                  </button>
+                  <button
+                    onClick={() => setStockFilter("in")}
+                    className={`px-3.5 py-2 rounded-xl text-[10px] font-bold uppercase tracking-wider transition-all cursor-pointer ${
+                      stockFilter === "in"
+                        ? "bg-emerald-600 text-white"
+                        : "text-muted-foreground hover:text-foreground"
+                    }`}
+                  >
+                    In Stock
+                  </button>
+                </div>
+              </div>
+
+              {/* Products Stock List */}
+              <div className="space-y-3">
+                {filteredStockProducts.length === 0 ? (
+                  <div className="bg-white border border-[#EAE8E2] rounded-3xl p-10 text-center text-xs text-muted-foreground">
+                    No perfumes found.
+                  </div>
+                ) : (
+                  filteredStockProducts.map((p) => {
+                    const sizes = getProductSizes(p);
+                    const outList: string[] = Array.isArray(p.outOfStock) ? p.outOfStock : [];
+                    const isAllOut = sizes.length > 0 && sizes.every((s) => outList.includes(s));
+                    const isPartialOut = !isAllOut && outList.length > 0;
+                    const isSaving = savingStockSlug === p.slug;
+
+                    return (
+                      <div
+                        key={p.slug}
+                        className={`bg-white border rounded-2xl p-4 shadow-xs transition-all ${
+                          isAllOut
+                            ? "border-red-200 bg-red-50/20"
+                            : isPartialOut
+                            ? "border-amber-200 bg-amber-50/15"
+                            : "border-[#EAE8E2]"
+                        }`}
+                      >
+                        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+                          {/* Product Info */}
+                          <div className="flex items-center gap-3.5">
+                            <div className="w-14 h-14 rounded-xl overflow-hidden bg-[#FAF9F5] border border-border/50 shrink-0">
+                              <img src={p.img} alt={p.name} className="w-full h-full object-cover" />
+                            </div>
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-2 flex-wrap">
+                                <h3 className="text-sm font-semibold text-foreground uppercase tracking-wider">
+                                  {p.name}
+                                </h3>
+                                {isAllOut ? (
+                                  <span className="bg-red-600 text-white text-[9px] font-bold px-2 py-0.5 rounded-full uppercase tracking-wider">
+                                    All Out of Stock
+                                  </span>
+                                ) : isPartialOut ? (
+                                  <span className="bg-amber-100 text-amber-900 border border-amber-300 text-[9px] font-bold px-2 py-0.5 rounded-full uppercase tracking-wider">
+                                    Partial Stock Out
+                                  </span>
+                                ) : (
+                                  <span className="bg-emerald-50 text-emerald-700 border border-emerald-200 text-[9px] font-bold px-2 py-0.5 rounded-full uppercase tracking-wider">
+                                    In Stock
+                                  </span>
+                                )}
+                                {isSaving && (
+                                  <span className="text-[10px] text-muted-foreground animate-pulse">
+                                    Saving...
+                                  </span>
+                                )}
+                              </div>
+                              <div className="text-[11px] text-muted-foreground mt-0.5">
+                                {p.category} {p.base ? `· ${p.base.replace(/_/g, " ")}` : ""}
+                              </div>
+                            </div>
+                          </div>
+
+                          {/* Size Toggles & Quick Actions */}
+                          <div className="flex flex-wrap items-center gap-2">
+                            {sizes.map((size) => {
+                              const isOut = outList.includes(size);
+                              const sizePrice = p.pricing?.[size];
+                              return (
+                                <button
+                                  key={size}
+                                  type="button"
+                                  disabled={isSaving}
+                                  onClick={() => toggleSizeStock(p, size)}
+                                  className={`px-3.5 py-2 rounded-xl border text-xs font-semibold transition-all cursor-pointer flex items-center gap-2 ${
+                                    isOut
+                                      ? "bg-red-50 border-red-300 text-red-700 hover:bg-red-100"
+                                      : "bg-emerald-50/70 border-emerald-300 text-emerald-800 hover:bg-emerald-100"
+                                  } ${isSaving ? "opacity-60 cursor-wait" : ""}`}
+                                >
+                                  <span className={isOut ? "line-through" : ""}>
+                                    {size}
+                                    {sizePrice !== undefined ? ` (₹${sizePrice})` : ""}
+                                  </span>
+                                  <span
+                                    className={`text-[9px] font-bold uppercase px-1.5 py-0.5 rounded ${
+                                      isOut
+                                        ? "bg-red-600 text-white"
+                                        : "bg-emerald-600 text-white"
+                                    }`}
+                                  >
+                                    {isOut ? "Stock Out" : "In Stock"}
+                                  </span>
+                                </button>
+                              );
+                            })}
+
+                            <div className="h-6 w-px bg-border/70 mx-1 hidden sm:block" />
+
+                            {isAllOut ? (
+                              <button
+                                type="button"
+                                disabled={isSaving}
+                                onClick={() => setAllSizesStock(p, false)}
+                                className="px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] font-bold uppercase tracking-wider transition-all cursor-pointer"
+                              >
+                                Restock All
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                disabled={isSaving}
+                                onClick={() => setAllSizesStock(p, true)}
+                                className="px-3 py-2 rounded-xl bg-[#FAF9F5] hover:bg-red-50 border border-border hover:border-red-300 text-muted-foreground hover:text-red-700 text-[10px] font-bold uppercase tracking-wider transition-all cursor-pointer"
+                              >
+                                Mark All Out
+                              </button>
+                            )}
+                          </div>
+                        </div>
                       </div>
                     );
                   })

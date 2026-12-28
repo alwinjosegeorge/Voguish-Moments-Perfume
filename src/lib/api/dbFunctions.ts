@@ -29,6 +29,19 @@ function mapDbProduct(row: any): Product {
   };
 }
 
+let stockTableReady = false;
+async function ensureProductStockTable() {
+  if (stockTableReady) return;
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS product_stock (
+      slug VARCHAR(255) PRIMARY KEY,
+      out_of_stock JSONB DEFAULT '[]'::jsonb,
+      updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    )
+  `);
+  stockTableReady = true;
+}
+
 export const getProductsDb = createServerFn({ method: "GET" })
   .handler(async () => {
     const filePath = path.resolve(process.cwd(), "src/data/custom_products.json");
@@ -58,12 +71,56 @@ export const getProductsDb = createServerFn({ method: "GET" })
       heroDescription: c.heroDescription,
       hoverImg: c.hoverImg,
       gallery: c.gallery || [],
+      outOfStock: c.outOfStock,
     }));
 
     const customSlugs = mapped.map((p) => p.slug);
     const baseProducts = PRODUCTS.filter((p) => !customSlugs.includes(p.slug));
+    const merged = [...baseProducts, ...mapped];
 
-    return [...baseProducts, ...mapped];
+    let stockMap: Record<string, string[]> = {};
+    try {
+      await ensureProductStockTable();
+      const res = await pool.query("SELECT slug, out_of_stock FROM product_stock");
+      for (const row of res.rows) {
+        const arr = typeof row.out_of_stock === "string"
+          ? JSON.parse(row.out_of_stock)
+          : row.out_of_stock;
+        if (Array.isArray(arr)) {
+          stockMap[row.slug] = arr;
+        }
+      }
+    } catch (err) {
+      console.error("[Stock] Failed to load product_stock from DB:", err);
+    }
+
+    return merged.map((p) =>
+      Object.prototype.hasOwnProperty.call(stockMap, p.slug)
+        ? { ...p, outOfStock: stockMap[p.slug] }
+        : p
+    );
+  });
+
+export const updateProductStockDb = createServerFn({ method: "POST" })
+  .validator(
+    z.object({
+      slug: z.string(),
+      outOfStock: z.array(z.string()),
+    })
+  )
+  .handler(async ({ data }) => {
+    await ensureProductStockTable();
+    await pool.query(
+      `
+      INSERT INTO product_stock (slug, out_of_stock, updated_at)
+      VALUES ($1, $2, CURRENT_TIMESTAMP)
+      ON CONFLICT (slug) DO UPDATE SET
+        out_of_stock = EXCLUDED.out_of_stock,
+        updated_at = CURRENT_TIMESTAMP
+      `,
+      [data.slug, JSON.stringify(data.outOfStock)]
+    );
+    return { success: true, slug: data.slug, outOfStock: data.outOfStock };
   });
 
 export const createOrUpdateProductDb = createServerFn({ method: "POST" })
