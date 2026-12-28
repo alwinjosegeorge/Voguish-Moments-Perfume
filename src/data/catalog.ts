@@ -119,6 +119,7 @@ export const PRODUCTS: Product[] = [
     base: "OUD_BASE",
     badge: "Limited Edition",
     pricing: { "15 ml": 700, "50 ml": 1600 },
+    outOfStock: ["50 ml"],
     gallery: [divorce15mlImg]
   },
   {
